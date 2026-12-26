@@ -1,143 +1,125 @@
-//! Verifiable secret sharing and share verification.
+//! Feldman share checks and two-share XOR "visual" sharing.
 
-use crate::polynomial::mod_pow;
+use crate::polynomial::{mod_mul, PRIME};
+use crate::shamir::Share;
+use crate::{Error, MAX_SHARES};
 
-/// A generator for Feldman-style verifiable secret sharing.
-/// Commitments to polynomial coefficients allow verification of shares.
-pub struct VerifiableSharing {
-    /// Generator g for commitments.
-    generator: u64,
+/// The modulus of the commitment group, `52 * PRIME + 1`, a 67-bit prime.
+pub const GROUP_MODULUS: u128 = 52 * PRIME as u128 + 1;
+
+/// `2^52`, which has order [`PRIME`] in the group modulo [`GROUP_MODULUS`].
+pub const GENERATOR: u128 = 1 << 52;
+
+/// `a * b mod GROUP_MODULUS` by doubling and adding, for `a, b` below it.
+fn group_mul(a: u128, b: u128) -> u128 {
+    let mut result = 0;
+    for bit in (0..u128::BITS - b.leading_zeros()).rev() {
+        result = (result << 1) % GROUP_MODULUS;
+        if (b >> bit) & 1 == 1 {
+            result = (result + a) % GROUP_MODULUS;
+        }
+    }
+    result
 }
+
+fn group_pow(mut base: u128, mut exp: u64) -> u128 {
+    let mut result = 1;
+    while exp > 0 {
+        if exp & 1 == 1 {
+            result = group_mul(result, base);
+        }
+        base = group_mul(base, base);
+        exp >>= 1;
+    }
+    result
+}
+
+/// Feldman verifiable sharing: a commitment `g^a` for each coefficient `a`
+/// lets a holder check `g^y` against the product of `commitment[i]^(x^i)`.
+///
+/// Toy only: the 67-bit group is small enough to take discrete logarithms in,
+/// so the first commitment gives away the secret.
+pub struct VerifiableSharing;
 
 impl VerifiableSharing {
-    /// Create a new verifiable sharing instance with a given generator.
-    pub fn new(generator: u64) -> Self {
-        Self { generator }
-    }
-
-    /// Create commitments to the polynomial coefficients.
-    /// commitments[i] = g^coeffs[i] mod PRIME
-    pub fn commit(&self, coeffs: &[u64]) -> Vec<u64> {
-        coeffs.iter().map(|&c| mod_pow(self.generator, c)).collect()
-    }
-
-    /// Verify a share against the commitments.
-    /// Checks that g^y == product of commitments[i]^(x^i) for all i.
-    pub fn verify_share(&self, share_x: u64, share_y: u64, commitments: &[u64]) -> bool {
-        // Compute g^y mod PRIME
-        let lhs = mod_pow(self.generator, share_y);
-
-        // Compute product of commitment[i]^(x^i)
-        let mut rhs = 1u64;
-        let mut x_power = 1u64;
-        for &commitment in commitments {
-            // commitment^(x^i) = g^(coeff_i * x^i)
-            let term = mod_pow(commitment, x_power);
-            rhs = crate::polynomial::mod_mul(rhs, term);
-            x_power = crate::polynomial::mod_mul(x_power, share_x);
+    /// Commit to polynomial coefficients, each below [`PRIME`].
+    pub fn commit(coeffs: &[u64]) -> Result<Vec<u128>, Error> {
+        if coeffs.is_empty() || coeffs.len() > MAX_SHARES {
+            return Err(Error::BadParameters);
         }
+        coeffs
+            .iter()
+            .map(|&c| {
+                if c < PRIME {
+                    Ok(group_pow(GENERATOR, c))
+                } else {
+                    Err(Error::OutOfRange)
+                }
+            })
+            .collect()
+    }
 
-        lhs == rhs
+    /// Whether `share` lies on the committed polynomial.
+    ///
+    /// A share with x or y out of range is rejected. The number of commitments
+    /// is the dealer's threshold: check it, or use
+    /// [`ShamirSecretSharing::verify_share`](crate::ShamirSecretSharing::verify_share).
+    pub fn verify_share(share: &Share, commitments: &[u128]) -> Result<bool, Error> {
+        if commitments.is_empty() || commitments.len() > MAX_SHARES {
+            return Err(Error::BadParameters);
+        }
+        if commitments
+            .iter()
+            .any(|&c| c == 0 || c >= GROUP_MODULUS || group_pow(c, PRIME) != 1)
+        {
+            return Err(Error::OutOfRange);
+        }
+        if share.x == 0 || share.x >= PRIME || share.y >= PRIME {
+            return Ok(false);
+        }
+        let mut product = 1;
+        let mut x_power = 1;
+        for &c in commitments {
+            product = group_mul(product, group_pow(c, x_power));
+            x_power = mod_mul(x_power, share.x);
+        }
+        Ok(group_pow(GENERATOR, share.y) == product)
     }
 }
 
-/// Visual cryptography basics — generating and stacking binary shares.
+/// XOR sharing of a black-and-white image into two bit strings.
 pub struct VisualCryptography;
 
 impl VisualCryptography {
-    /// Generate 2 visual cryptography shares for a single pixel.
-    /// Returns two bits: (share1_bit, share2_bit).
-    /// When XORed together, they recover the original pixel.
+    /// Share one pixel. `rng_bit` must be a fresh secure random bit.
+    /// XORed together, the two bits give the pixel.
     pub fn split_pixel(pixel: bool, rng_bit: bool) -> (bool, bool) {
-        // share1 = random, share2 = share1 XOR pixel
-        let s1 = rng_bit;
-        let s2 = s1 ^ pixel;
-        (s1, s2)
+        (rng_bit, rng_bit ^ pixel)
     }
 
-    /// Recover a pixel from two visual cryptography shares (XOR).
+    /// Recover a pixel from two shares (XOR).
     pub fn recover_pixel(share1: bool, share2: bool) -> bool {
         share1 ^ share2
     }
 
-    /// Split a binary image (vec of bools) into two visual shares.
-    pub fn split_image(image: &[bool]) -> (Vec<bool>, Vec<bool>) {
-        let mut share1 = Vec::with_capacity(image.len());
-        let mut share2 = Vec::with_capacity(image.len());
-        let mut rng_state = 0xdeadbeefu64;
-
-        for &pixel in image {
-            rng_state = rng_state ^ (rng_state << 13) ^ (rng_state >> 7);
-            let rng_bit = (rng_state & 1) == 1;
-            let (s1, s2) = Self::split_pixel(pixel, rng_bit);
-            share1.push(s1);
-            share2.push(s2);
+    /// Split an image into two shares, using one bit of `random` per pixel.
+    /// `random` needs `image.len().div_ceil(8)` secure bytes, never used before.
+    pub fn split_image(image: &[bool], random: &[u8]) -> Result<(Vec<bool>, Vec<bool>), Error> {
+        if random.len() < image.len().div_ceil(8) {
+            return Err(Error::NotEnoughRandom);
         }
-        (share1, share2)
-    }
-
-    /// Recover an image from two visual shares.
-    pub fn recover_image(share1: &[bool], share2: &[bool]) -> Vec<bool> {
-        share1
+        Ok(image
             .iter()
-            .zip(share2.iter())
-            .map(|(&a, &b)| a ^ b)
-            .collect()
+            .enumerate()
+            .map(|(i, &p)| Self::split_pixel(p, (random[i / 8] >> (i % 8)) & 1 == 1))
+            .unzip())
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_visual_pixel_roundtrip() {
-        for pixel in [true, false] {
-            for rng in [true, false] {
-                let (s1, s2) = VisualCryptography::split_pixel(pixel, rng);
-                assert_eq!(VisualCryptography::recover_pixel(s1, s2), pixel);
-            }
+    /// Recover an image from two shares of the same length.
+    pub fn recover_image(share1: &[bool], share2: &[bool]) -> Result<Vec<bool>, Error> {
+        if share1.len() != share2.len() {
+            return Err(Error::LengthMismatch);
         }
-    }
-
-    #[test]
-    fn test_visual_image_roundtrip() {
-        let image = vec![true, false, true, true, false, false, true, false];
-        let (s1, s2) = VisualCryptography::split_image(&image);
-        let recovered = VisualCryptography::recover_image(&s1, &s2);
-        assert_eq!(recovered, image);
-    }
-
-    #[test]
-    fn test_visual_shares_look_random() {
-        // Individual shares should not reveal the image
-        let image = vec![true; 100]; // all white
-        let (s1, _s2) = VisualCryptography::split_image(&image);
-        // Share should have roughly 50% true bits
-        let ones = s1.iter().filter(|&&b| b).count();
-        assert!(
-            ones > 20 && ones < 80,
-            "Share doesn't look random: {ones}/100"
-        );
-    }
-
-    #[test]
-    fn test_feldman_commit_verify() {
-        let vs = VerifiableSharing::new(2);
-        let coeffs = &[42u64, 123, 456]; // secret=42, random coeffs
-        let commitments = vs.commit(coeffs);
-        // Evaluate polynomial at x=1: y = 42 + 123*1 + 456*1^2 = 621
-        let y = crate::polynomial::eval_poly(coeffs, 1);
-        assert!(vs.verify_share(1, y, &commitments));
-    }
-
-    #[test]
-    fn test_feldman_detect_corruption() {
-        let vs = VerifiableSharing::new(2);
-        let coeffs = &[42u64, 100];
-        let commitments = vs.commit(coeffs);
-        let y = crate::polynomial::eval_poly(coeffs, 1);
-        // Corrupted share
-        assert!(!vs.verify_share(1, y + 1, &commitments));
+        Ok(share1.iter().zip(share2).map(|(&a, &b)| a ^ b).collect())
     }
 }

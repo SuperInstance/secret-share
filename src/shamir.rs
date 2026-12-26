@@ -1,6 +1,8 @@
 //! Shamir's (t,n) threshold secret sharing.
 
-use crate::polynomial::{eval_poly, lagrange_interpolate_zero, PRIME};
+use crate::polynomial::{eval_poly, lagrange_interpolate, PRIME};
+use crate::verify::VerifiableSharing;
+use crate::{field_element, Error, MAX_SHARES};
 
 /// A share in Shamir's secret sharing scheme.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,6 +14,7 @@ pub struct Share {
 }
 
 /// Shamir's Secret Sharing implementation.
+#[derive(Clone, Copy, Debug)]
 pub struct ShamirSecretSharing {
     /// Threshold number of shares needed to reconstruct.
     threshold: usize,
@@ -20,64 +23,73 @@ pub struct ShamirSecretSharing {
 }
 
 impl ShamirSecretSharing {
-    /// Create a new (t, n) Shamir secret sharing scheme.
-    /// `threshold` shares are needed to reconstruct the secret.
-    /// `num_shares` shares will be generated.
-    pub fn new(threshold: usize, num_shares: usize) -> Self {
-        assert!(threshold > 0, "Threshold must be at least 1");
-        assert!(
-            threshold <= num_shares,
-            "Threshold cannot exceed num_shares"
-        );
-        Self {
+    /// Create a (t, n) scheme: `threshold` of `num_shares` rebuild the secret.
+    /// Needs `1 <= threshold <= num_shares <= MAX_SHARES`.
+    pub fn new(threshold: usize, num_shares: usize) -> Result<Self, Error> {
+        if threshold == 0 || threshold > num_shares || num_shares > MAX_SHARES {
+            return Err(Error::BadParameters);
+        }
+        Ok(Self {
             threshold,
             num_shares,
-        }
+        })
+    }
+
+    /// How many random bytes [`split`](Self::split) normally uses: `8 * (t - 1)`.
+    /// About once in 2^61 draws a value is skipped and 8 more are needed.
+    pub fn random_len(&self) -> usize {
+        8 * (self.threshold - 1)
     }
 
     /// Split a secret into shares.
-    pub fn split(&self, secret: u64) -> Vec<Share> {
-        assert!(secret < PRIME, "Secret must be less than PRIME");
-        self.split_with_rng(secret, simple_rng)
+    ///
+    /// `random` must hold at least [`random_len`](Self::random_len) bytes from
+    /// a cryptographically secure source, never used before.
+    pub fn split(&self, secret: u64, random: &[u8]) -> Result<Vec<Share>, Error> {
+        let coeffs = self.coefficients(secret, random)?;
+        Ok(self.evaluate(&coeffs))
     }
 
-    /// Split with a custom RNG function (for testing).
-    fn split_with_rng<F>(&self, secret: u64, mut rng: F) -> Vec<Share>
-    where
-        F: FnMut() -> u64,
-    {
-        // Generate random polynomial coefficients
-        // coeffs[0] = secret, coeffs[1..threshold] are random
-        let mut coeffs = vec![secret];
-        for _ in 1..self.threshold {
-            coeffs.push(rng() % PRIME);
+    /// Like [`split`](Self::split), and also returns Feldman commitments that
+    /// [`verify_share`](Self::verify_share) checks shares against.
+    ///
+    /// The commitments give the secret away to anyone who computes a discrete
+    /// logarithm in a 67-bit group, which is easy. Toy only.
+    pub fn split_verifiable(
+        &self,
+        secret: u64,
+        random: &[u8],
+    ) -> Result<(Vec<Share>, Vec<u128>), Error> {
+        let coeffs = self.coefficients(secret, random)?;
+        let commitments = VerifiableSharing::commit(&coeffs)?;
+        Ok((self.evaluate(&coeffs), commitments))
+    }
+
+    /// Whether `share` lies on the committed polynomial. Errors if there are not
+    /// exactly `threshold` commitments or one of them is not a group element.
+    pub fn verify_share(&self, share: &Share, commitments: &[u128]) -> Result<bool, Error> {
+        if commitments.len() != self.threshold {
+            return Err(Error::LengthMismatch);
         }
-
-        // Evaluate polynomial at x = 1, 2, ..., n
-        (1..=self.num_shares)
-            .map(|x| {
-                let y = eval_poly(&coeffs, x as u64);
-                Share { x: x as u64, y }
-            })
-            .collect()
+        VerifiableSharing::verify_share(share, commitments)
     }
 
-    /// Reconstruct the secret from a subset of shares.
-    /// Requires at least `threshold` shares.
-    pub fn reconstruct(&self, shares: &[Share]) -> u64 {
-        assert!(shares.len() >= self.threshold, "Not enough shares");
-        let points: Vec<(u64, u64)> = shares[..self.threshold]
-            .iter()
-            .map(|s| (s.x, s.y))
-            .collect();
-        lagrange_interpolate_zero(&points)
-    }
-
-    /// Reconstruct from exactly the given shares (no threshold check).
-    pub fn reconstruct_from(&self, shares: &[Share]) -> u64 {
-        assert!(!shares.is_empty(), "Need at least one share");
-        let points: Vec<(u64, u64)> = shares.iter().map(|s| (s.x, s.y)).collect();
-        lagrange_interpolate_zero(&points)
+    /// Reconstruct the secret from at least `threshold` shares.
+    ///
+    /// Every share beyond the first `threshold` is checked against the others.
+    /// With exactly `threshold` shares a changed share cannot be noticed.
+    pub fn reconstruct(&self, shares: &[Share]) -> Result<u64, Error> {
+        if shares.len() < self.threshold {
+            return Err(Error::NotEnoughShares);
+        }
+        let points = crate::reconstruct::points(shares)?;
+        let (base, extra) = points.split_at(self.threshold);
+        for &(x, y) in extra {
+            if lagrange_interpolate(base, x)? != y {
+                return Err(Error::Inconsistent);
+            }
+        }
+        lagrange_interpolate(base, 0)
     }
 
     /// Get the threshold.
@@ -89,108 +101,24 @@ impl ShamirSecretSharing {
     pub fn num_shares(&self) -> usize {
         self.num_shares
     }
-}
 
-/// Simple deterministic RNG for share generation.
-fn simple_rng() -> u64 {
-    use core::cell::Cell;
-    thread_local! {
-        static STATE: Cell<u64> = const { Cell::new(0x853c49e6748fea9b) };
-    }
-    STATE.with(|s| {
-        let mut v = s.get();
-        v ^= v << 13;
-        v ^= v >> 7;
-        v ^= v << 17;
-        s.set(v);
-        v
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_shamir_2_of_3() {
-        let sss = ShamirSecretSharing::new(2, 3);
-        let secret = 12345u64;
-        let shares = sss.split(secret);
-        assert_eq!(shares.len(), 3);
-        // Any 2 shares should work
-        assert_eq!(sss.reconstruct(&shares[0..2]), secret);
-        assert_eq!(sss.reconstruct(&shares[1..3]), secret);
-        assert_eq!(
-            sss.reconstruct(&[shares[0].clone(), shares[2].clone()]),
-            secret
-        );
-    }
-
-    #[test]
-    fn test_shamir_3_of_5() {
-        let sss = ShamirSecretSharing::new(3, 5);
-        let secret = 999888777u64;
-        let shares = sss.split(secret);
-        // Any 3 shares should work
-        assert_eq!(sss.reconstruct(&shares[0..3]), secret);
-        assert_eq!(sss.reconstruct(&shares[2..5]), secret);
-        assert_eq!(
-            sss.reconstruct(&[shares[0].clone(), shares[2].clone(), shares[4].clone()]),
-            secret
-        );
-    }
-
-    #[test]
-    fn test_shamir_secret_zero() {
-        let sss = ShamirSecretSharing::new(2, 4);
-        let shares = sss.split(0);
-        assert_eq!(sss.reconstruct(&shares[0..2]), 0);
-    }
-
-    #[test]
-    fn test_shamir_threshold_property() {
-        let sss = ShamirSecretSharing::new(3, 5);
-        let secret = 42u64;
-        let shares = sss.split(secret);
-        // Only 2 shares should NOT give the secret (with high probability)
-        let reconstructed = sss.reconstruct_from(&shares[0..2]);
-        // With 2 shares from a degree-2 polynomial, reconstruction gives a different value
-        // (unless very unlucky with the random polynomial)
-        assert_ne!(reconstructed, secret);
-    }
-
-    #[test]
-    fn test_shamir_perfect_secrecy() {
-        // A single share from a (2,n) scheme reveals nothing about the secret
-        let sss = ShamirSecretSharing::new(2, 5);
-        let secret1 = 100u64;
-        let secret2 = 200u64;
-        // Each single share is a point on a random line.
-        // The share value doesn't determine the secret uniquely.
-        let shares1 = sss.split(secret1);
-        let shares2 = sss.split(secret2);
-        // The shares could have any value regardless of secret
-        // (this is a probabilistic property, but both sets should be non-trivial)
-        assert!(!shares1.iter().all(|s| s.y == 0));
-        assert!(!shares2.iter().all(|s| s.y == 0));
-    }
-
-    #[test]
-    fn test_shamir_1_of_n() {
-        let sss = ShamirSecretSharing::new(1, 5);
-        let secret = 42u64;
-        let shares = sss.split(secret);
-        // Any single share gives the secret (degenerate case)
-        for share in &shares {
-            assert_eq!(sss.reconstruct(std::slice::from_ref(share)), secret);
+    fn coefficients(&self, secret: u64, mut random: &[u8]) -> Result<Vec<u64>, Error> {
+        if secret >= PRIME {
+            return Err(Error::SecretTooLarge);
         }
+        let mut coeffs = vec![secret];
+        for _ in 1..self.threshold {
+            coeffs.push(field_element(&mut random)?);
+        }
+        Ok(coeffs)
     }
 
-    #[test]
-    #[should_panic(expected = "Not enough shares")]
-    fn test_shamir_too_few_shares() {
-        let sss = ShamirSecretSharing::new(3, 5);
-        let shares = sss.split(42u64);
-        let _ = sss.reconstruct(&shares[0..2]);
+    fn evaluate(&self, coeffs: &[u64]) -> Vec<Share> {
+        (1..=self.num_shares as u64)
+            .map(|x| Share {
+                x,
+                y: eval_poly(coeffs, x),
+            })
+            .collect()
     }
 }

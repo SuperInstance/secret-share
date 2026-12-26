@@ -1,12 +1,14 @@
 [package]
 name = "secret-share"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "Secret sharing schemes: Shamir's (t,n) threshold, additive sharing, visual cryptography basics"
-license = "MIT OR Apache-2.0"
+description = "Teaching toy, must not protect anything: Shamir, additive and XOR secret sharing with Feldman share checks (not audited)"
+license = "MIT"
 repository = "https://github.com/SuperInstance/secret-share"
 keywords = ["shamir", "secret-sharing", "threshold", "cryptography", "visual-cryptography"]
 categories = ["cryptography", "algorithms"]
 readme = "README.md"
+rust-version = "1.80"
+exclude = ["AGENT.md", "CLAUDE.md", "memory/", "target/", ".github/"]
 
 [dependencies]
