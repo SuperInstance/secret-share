@@ -23,12 +23,7 @@ impl VerifiableSharing {
 
     /// Verify a share against the commitments.
     /// Checks that g^y == product of commitments[i]^(x^i) for all i.
-    pub fn verify_share(
-        &self,
-        share_x: u64,
-        share_y: u64,
-        commitments: &[u64],
-    ) -> bool {
+    pub fn verify_share(&self, share_x: u64, share_y: u64, commitments: &[u64]) -> bool {
         // Compute g^y mod PRIME
         let lhs = mod_pow(self.generator, share_y);
 
@@ -83,7 +78,11 @@ impl VisualCryptography {
 
     /// Recover an image from two visual shares.
     pub fn recover_image(share1: &[bool], share2: &[bool]) -> Vec<bool> {
-        share1.iter().zip(share2.iter()).map(|(&a, &b)| a ^ b).collect()
+        share1
+            .iter()
+            .zip(share2.iter())
+            .map(|(&a, &b)| a ^ b)
+            .collect()
     }
 }
 
@@ -116,7 +115,10 @@ mod tests {
         let (s1, _s2) = VisualCryptography::split_image(&image);
         // Share should have roughly 50% true bits
         let ones = s1.iter().filter(|&&b| b).count();
-        assert!(ones > 20 && ones < 80, "Share doesn't look random: {ones}/100");
+        assert!(
+            ones > 20 && ones < 80,
+            "Share doesn't look random: {ones}/100"
+        );
     }
 
     #[test]

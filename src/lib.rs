@@ -9,6 +9,6 @@ pub mod reconstruct;
 pub mod shamir;
 pub mod verify;
 
-pub use shamir::{ShamirSecretSharing, Share};
 pub use additive::AdditiveSharing;
+pub use shamir::{ShamirSecretSharing, Share};
 pub use verify::{VerifiableSharing, VisualCryptography};

@@ -1,7 +1,7 @@
 //! Share reconstruction utilities.
 
-use crate::shamir::Share;
 use crate::polynomial::lagrange_interpolate;
+use crate::shamir::Share;
 
 /// Reconstruct a secret from Shamir shares using full Lagrange interpolation.
 pub fn reconstruct_secret(shares: &[Share]) -> u64 {
@@ -22,10 +22,11 @@ pub fn check_consistency(shares: &[Share], threshold: usize) -> bool {
         return true; // Not enough shares for a meaningful check
     }
 
-    let first: Vec<(u64, u64)> = shares[..threshold]
-        .iter().map(|s| (s.x, s.y)).collect();
+    let first: Vec<(u64, u64)> = shares[..threshold].iter().map(|s| (s.x, s.y)).collect();
     let second: Vec<(u64, u64)> = shares[threshold..(2 * threshold)]
-        .iter().map(|s| (s.x, s.y)).collect();
+        .iter()
+        .map(|s| (s.x, s.y))
+        .collect();
 
     // Both subsets should reconstruct the same secret only if shares are valid
     let secret1 = crate::polynomial::lagrange_interpolate_zero(&first);

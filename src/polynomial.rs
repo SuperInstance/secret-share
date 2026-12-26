@@ -7,12 +7,20 @@ pub const PRIME: u64 = (1u64 << 61) - 1;
 /// Modular addition.
 pub fn mod_add(a: u64, b: u64) -> u64 {
     let sum = a.wrapping_add(b);
-    if sum >= PRIME || sum < a { sum.wrapping_sub(PRIME) } else { sum }
+    if sum >= PRIME || sum < a {
+        sum.wrapping_sub(PRIME)
+    } else {
+        sum
+    }
 }
 
 /// Modular subtraction.
 pub fn mod_sub(a: u64, b: u64) -> u64 {
-    if a >= b { a - b } else { PRIME - (b - a) }
+    if a >= b {
+        a - b
+    } else {
+        PRIME - (b - a)
+    }
 }
 
 /// Modular multiplication using 128-bit intermediate.
@@ -40,7 +48,9 @@ fn mod_reduce(wide: u128) -> u64 {
 
 /// Modular exponentiation (square-and-multiply).
 pub fn mod_pow(base: u64, exp: u64) -> u64 {
-    if exp == 0 { return 1; }
+    if exp == 0 {
+        return 1;
+    }
     let mut result = 1u64;
     let mut b = base;
     let mut e = exp;

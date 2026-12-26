@@ -25,8 +25,14 @@ impl ShamirSecretSharing {
     /// `num_shares` shares will be generated.
     pub fn new(threshold: usize, num_shares: usize) -> Self {
         assert!(threshold > 0, "Threshold must be at least 1");
-        assert!(threshold <= num_shares, "Threshold cannot exceed num_shares");
-        Self { threshold, num_shares }
+        assert!(
+            threshold <= num_shares,
+            "Threshold cannot exceed num_shares"
+        );
+        Self {
+            threshold,
+            num_shares,
+        }
     }
 
     /// Split a secret into shares.
@@ -114,7 +120,10 @@ mod tests {
         // Any 2 shares should work
         assert_eq!(sss.reconstruct(&shares[0..2]), secret);
         assert_eq!(sss.reconstruct(&shares[1..3]), secret);
-        assert_eq!(sss.reconstruct(&[shares[0].clone(), shares[2].clone()]), secret);
+        assert_eq!(
+            sss.reconstruct(&[shares[0].clone(), shares[2].clone()]),
+            secret
+        );
     }
 
     #[test]
@@ -125,7 +134,10 @@ mod tests {
         // Any 3 shares should work
         assert_eq!(sss.reconstruct(&shares[0..3]), secret);
         assert_eq!(sss.reconstruct(&shares[2..5]), secret);
-        assert_eq!(sss.reconstruct(&[shares[0].clone(), shares[2].clone(), shares[4].clone()]), secret);
+        assert_eq!(
+            sss.reconstruct(&[shares[0].clone(), shares[2].clone(), shares[4].clone()]),
+            secret
+        );
     }
 
     #[test]
